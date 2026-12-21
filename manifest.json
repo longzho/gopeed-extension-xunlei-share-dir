@@ -4,7 +4,7 @@
   "title": "迅雷云盘下载",
   "description": "解析迅雷云盘分享链接。从链接指向的目录往下解析，默认两层，可调整深度。",
   "icon": "icon.png",
-  "version": "0.8.8",
+  "version": "0.8.9",
   "homepage": "https://github.com/longzho/gopeed-extension-xunlei-share-dir",
   "repository": {
     "url": "https://github.com/longzho/gopeed-extension-xunlei-share-dir",

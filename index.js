@@ -680,7 +680,7 @@ async function listUserFiles(parentId, token, deviceId, userAgent, auth) {
   return items;
 }
 
-async function collectRestoredFolderFiles(parentId, path, token, deviceId, userAgent, auth, seenFolders, result) {
+async function collectRestoredFolderFiles(parentId, path, token, deviceId, userAgent, auth, seenFolders, result, wanted) {
   var items = await listUserFiles(parentId, token, deviceId, userAgent, auth);
   for (var i = 0; i < items.length; i += 1) {
     var item = items[i];
@@ -689,11 +689,18 @@ async function collectRestoredFolderFiles(parentId, path, token, deviceId, userA
       continue;
     }
     if (isFolder(item)) {
+      var childPath = path + getItemName(item) + '/';
+      if (wanted && !wanted.folders[childPath]) {
+        continue;
+      }
       if (!seenFolders[itemId]) {
         seenFolders[itemId] = true;
-        await collectRestoredFolderFiles(itemId, path + getItemName(item) + '/', token, deviceId, userAgent, auth, seenFolders, result);
+        await collectRestoredFolderFiles(itemId, childPath, token, deviceId, userAgent, auth, seenFolders, result, wanted);
       }
     } else {
+      if (wanted && !wanted.paths[normalizePath(path + getItemName(item))]) {
+        continue;
+      }
       if (result.length >= MAX_FILES) {
         throw new Error('转存后的文件数量超过 ' + MAX_FILES + ' 个，已停止解析。');
       }
@@ -702,7 +709,7 @@ async function collectRestoredFolderFiles(parentId, path, token, deviceId, userA
   }
 }
 
-async function collectRestoredFiles(rootId, path, token, deviceId, userAgent, auth, result) {
+async function collectRestoredFiles(rootId, path, token, deviceId, userAgent, auth, result, wanted) {
   // Never list an arbitrary parent_id before checking what the restore API
   // returned. If it is a file ID, /files?parent_id=... may otherwise fall back
   // to the user's root and produce unrelated files.
@@ -711,9 +718,15 @@ async function collectRestoredFiles(rootId, path, token, deviceId, userAgent, au
     throw new Error('迅雷云盘转存结果无效，无法确认转存文件范围。');
   }
   if (isFolder(root)) {
+    if (wanted && !wanted.folders[path]) {
+      return;
+    }
     var seenFolders = {};
     seenFolders[rootId] = true;
-    await collectRestoredFolderFiles(rootId, path, token, deviceId, userAgent, auth, seenFolders, result);
+    await collectRestoredFolderFiles(rootId, path, token, deviceId, userAgent, auth, seenFolders, result, wanted);
+    return;
+  }
+  if (wanted && !wanted.paths[normalizePath(path + getItemName(root))]) {
     return;
   }
   result.push({ item: root, path: path });
@@ -725,9 +738,23 @@ function normalizePath(path) {
 
 function noFileMessage(state) {
   var roots = state.rootItems || [];
-  var depth = parseInt(setting('folder_depth', '2'), 10);
-  if (!isNaN(depth) && depth === 0 && roots.length === 1 && isFolder(roots[0])) {
-    return '分享根目录下只有一个文件夹「' + getItemName(roots[0]) + '」，文件在它里面。把扩展设置里的“解析深度”改成 1 或更大再试一次。';
+  var depthSetting = parseInt(setting('folder_depth', '2'), 10);
+  var depth = isNaN(depthSetting) ? 2 : depthSetting;
+  if (roots.length === 1 && isFolder(roots[0]) && depth === 0) {
+    return '分享根目录下只有一个文件夹「' + getItemName(roots[0]) + '」，文件在它里面。把扩展设置里的“解析深度”改成 1 或更大（默认 2）再试一次。';
+  }
+  var hasFolder = false;
+  for (var i = 0; i < roots.length; i += 1) {
+    if (isFolder(roots[i])) {
+      hasFolder = true;
+      break;
+    }
+  }
+  if (hasFolder && depth >= 0) {
+    if (depth === 0) {
+      return '当前这一层只有文件夹，没有文件。把扩展设置里的“解析深度”改成 1 或更大（默认 2），或者打开子目录后再复制链接。';
+    }
+    return '在解析深度 ' + depth + ' 层以内没有找到文件，分享里的文件夹可能还更深。把扩展设置里的“解析深度”调大，或者填负数表示不限深度，再试一次。';
   }
   return '没有找到可下载文件。若分享需要提取码，请使用 ?pwd=xxxx 的完整链接。';
 }
@@ -1006,6 +1033,20 @@ async function restoreShare(state, share, token, deviceId, userAgent, auth) {
 async function resolveRestoredFiles(state, share, token, deviceId, userAgent, auth) {
   var restoreFileMap = await restoreShare(state, share, token, deviceId, userAgent, auth);
   var records = [];
+  var wanted = { paths: {}, folders: {} };
+  for (var w = 0; w < state.fileItems.length; w += 1) {
+    var entryItem = state.fileItems[w];
+    if (entryItem.info && entryItem.info.url) {
+      continue;
+    }
+    var wantedPath = normalizePath(entryItem.path + getItemName(entryItem.item));
+    wanted.paths[wantedPath] = true;
+    var slashIndex = wantedPath.indexOf('/');
+    while (slashIndex >= 0) {
+      wanted.folders[wantedPath.slice(0, slashIndex + 1)] = true;
+      slashIndex = wantedPath.indexOf('/', slashIndex + 1);
+    }
+  }
   var roots = state.rootItems.length ? state.rootItems : state.fileItems.map(function (entry) {
     return entry.item;
   });
@@ -1020,7 +1061,7 @@ async function resolveRestoredFiles(state, share, token, deviceId, userAgent, au
       state.cleanupIds.push(restoreRootId);
     }
     var rootPath = isFolder(root) ? getItemName(root) + '/' : '';
-    await collectRestoredFiles(restoreRootId, rootPath, token, deviceId, userAgent, auth, records);
+    await collectRestoredFiles(restoreRootId, rootPath, token, deviceId, userAgent, auth, records, wanted);
   }
   for (var i = 0; i < state.fileItems.length; i += 1) {
     var entry = state.fileItems[i];
@@ -1141,10 +1182,6 @@ async function resolveFiles(share, token, deviceId, userAgent, auth) {
         entry.info = info;
       });
     }));
-  }
-
-  if (!state.fileItems.length) {
-    throw new Error('当前目录里没有文件。如果文件在下一层目录里，把扩展设置里的“解析深度”改成 1 或更大，或者打开那个子目录后再复制链接。');
   }
 
   var missing = state.fileItems.some(function (entry) {
