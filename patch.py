@@ -150,15 +150,6 @@ new3 = """  var depthSetting = parseInt(setting('folder_depth', '2'), 10);
 assert old3 in idx, 'walk 段未命中'
 idx = idx.replace(old3, new3)
 
-old4 = """  var missing = state.fileItems.some(function (entry) {"""
-new4 = """  if (!state.fileItems.length) {
-    throw new Error('当前目录里没有文件。如果文件在下一层目录里，把扩展设置里的“解析深度”改成 1 或更大，或者打开那个子目录后再复制链接。');
-  }
-
-  var missing = state.fileItems.some(function (entry) {"""
-assert old4 in idx, 'missing 段未命中'
-idx = idx.replace(old4, new4, 1)
-
 # 请求头改到 extra.header（Gopeed 只认这个字段），并做根目录归一化
 old5 = """      req: {
         url: entry.info.url,
@@ -197,12 +188,150 @@ new7 = """  if (!state.files.length) {
 assert old7 in idx, '空文件提示段未命中'
 idx = idx.replace(old7, new7, 1)
 
+# 转存后遍历只保留本次要下载的路径，避免分享里无关的大目录把 10000 文件上限占满
+old9 = """async function collectRestoredFolderFiles(parentId, path, token, deviceId, userAgent, auth, seenFolders, result) {
+  var items = await listUserFiles(parentId, token, deviceId, userAgent, auth);
+  for (var i = 0; i < items.length; i += 1) {
+    var item = items[i];
+    var itemId = getItemId(item);
+    if (!itemId) {
+      continue;
+    }
+    if (isFolder(item)) {
+      if (!seenFolders[itemId]) {
+        seenFolders[itemId] = true;
+        await collectRestoredFolderFiles(itemId, path + getItemName(item) + '/', token, deviceId, userAgent, auth, seenFolders, result);
+      }
+    } else {
+      if (result.length >= MAX_FILES) {
+        throw new Error('转存后的文件数量超过 ' + MAX_FILES + ' 个，已停止解析。');
+      }
+      result.push({ item: item, path: path });
+    }
+  }
+}"""
+new9 = """async function collectRestoredFolderFiles(parentId, path, token, deviceId, userAgent, auth, seenFolders, result, wanted) {
+  var items = await listUserFiles(parentId, token, deviceId, userAgent, auth);
+  for (var i = 0; i < items.length; i += 1) {
+    var item = items[i];
+    var itemId = getItemId(item);
+    if (!itemId) {
+      continue;
+    }
+    if (isFolder(item)) {
+      var childPath = path + getItemName(item) + '/';
+      if (wanted && !wanted.folders[childPath]) {
+        continue;
+      }
+      if (!seenFolders[itemId]) {
+        seenFolders[itemId] = true;
+        await collectRestoredFolderFiles(itemId, childPath, token, deviceId, userAgent, auth, seenFolders, result, wanted);
+      }
+    } else {
+      if (wanted && !wanted.paths[normalizePath(path + getItemName(item))]) {
+        continue;
+      }
+      if (result.length >= MAX_FILES) {
+        throw new Error('转存后的文件数量超过 ' + MAX_FILES + ' 个，已停止解析。');
+      }
+      result.push({ item: item, path: path });
+    }
+  }
+}"""
+assert old9 in idx, 'collectRestoredFolderFiles 段未命中'
+idx = idx.replace(old9, new9, 1)
+
+old10 = """async function collectRestoredFiles(rootId, path, token, deviceId, userAgent, auth, result) {
+  // Never list an arbitrary parent_id before checking what the restore API
+  // returned. If it is a file ID, /files?parent_id=... may otherwise fall back
+  // to the user's root and produce unrelated files.
+  var root = await getUserFileRecord(rootId, token, deviceId, userAgent, auth);
+  if (!root || !getItemId(root)) {
+    throw new Error('迅雷云盘转存结果无效，无法确认转存文件范围。');
+  }
+  if (isFolder(root)) {
+    var seenFolders = {};
+    seenFolders[rootId] = true;
+    await collectRestoredFolderFiles(rootId, path, token, deviceId, userAgent, auth, seenFolders, result);
+    return;
+  }
+  result.push({ item: root, path: path });
+}"""
+new10 = """async function collectRestoredFiles(rootId, path, token, deviceId, userAgent, auth, result, wanted) {
+  // Never list an arbitrary parent_id before checking what the restore API
+  // returned. If it is a file ID, /files?parent_id=... may otherwise fall back
+  // to the user's root and produce unrelated files.
+  var root = await getUserFileRecord(rootId, token, deviceId, userAgent, auth);
+  if (!root || !getItemId(root)) {
+    throw new Error('迅雷云盘转存结果无效，无法确认转存文件范围。');
+  }
+  if (isFolder(root)) {
+    if (wanted && !wanted.folders[path]) {
+      return;
+    }
+    var seenFolders = {};
+    seenFolders[rootId] = true;
+    await collectRestoredFolderFiles(rootId, path, token, deviceId, userAgent, auth, seenFolders, result, wanted);
+    return;
+  }
+  if (wanted && !wanted.paths[normalizePath(path + getItemName(root))]) {
+    return;
+  }
+  result.push({ item: root, path: path });
+}"""
+assert old10 in idx, 'collectRestoredFiles 段未命中'
+idx = idx.replace(old10, new10, 1)
+
+old11 = """  var records = [];
+  var roots = state.rootItems.length ? state.rootItems : state.fileItems.map(function (entry) {
+    return entry.item;
+  });"""
+new11 = """  var records = [];
+  var wanted = { paths: {}, folders: {} };
+  for (var w = 0; w < state.fileItems.length; w += 1) {
+    var entryItem = state.fileItems[w];
+    if (entryItem.info && entryItem.info.url) {
+      continue;
+    }
+    var wantedPath = normalizePath(entryItem.path + getItemName(entryItem.item));
+    wanted.paths[wantedPath] = true;
+    var slashIndex = wantedPath.indexOf('/');
+    while (slashIndex >= 0) {
+      wanted.folders[wantedPath.slice(0, slashIndex + 1)] = true;
+      slashIndex = wantedPath.indexOf('/', slashIndex + 1);
+    }
+  }
+  var roots = state.rootItems.length ? state.rootItems : state.fileItems.map(function (entry) {
+    return entry.item;
+  });"""
+assert old11 in idx, 'resolveRestoredFiles wanted 段未命中'
+idx = idx.replace(old11, new11, 1)
+
+old12 = """    await collectRestoredFiles(restoreRootId, rootPath, token, deviceId, userAgent, auth, records);"""
+new12 = """    await collectRestoredFiles(restoreRootId, rootPath, token, deviceId, userAgent, auth, records, wanted);"""
+assert old12 in idx, 'collectRestoredFiles 调用段未命中'
+idx = idx.replace(old12, new12, 1)
+
 old8 = """function parseSharePath(value) {"""
 new8 = """function noFileMessage(state) {
   var roots = state.rootItems || [];
-  var depth = parseInt(setting('folder_depth', '2'), 10);
-  if (!isNaN(depth) && depth === 0 && roots.length === 1 && isFolder(roots[0])) {
-    return '分享根目录下只有一个文件夹「' + getItemName(roots[0]) + '」，文件在它里面。把扩展设置里的“解析深度”改成 1 或更大再试一次。';
+  var depthSetting = parseInt(setting('folder_depth', '2'), 10);
+  var depth = isNaN(depthSetting) ? 2 : depthSetting;
+  if (roots.length === 1 && isFolder(roots[0]) && depth === 0) {
+    return '分享根目录下只有一个文件夹「' + getItemName(roots[0]) + '」，文件在它里面。把扩展设置里的“解析深度”改成 1 或更大（默认 2）再试一次。';
+  }
+  var hasFolder = false;
+  for (var i = 0; i < roots.length; i += 1) {
+    if (isFolder(roots[i])) {
+      hasFolder = true;
+      break;
+    }
+  }
+  if (hasFolder && depth >= 0) {
+    if (depth === 0) {
+      return '当前这一层只有文件夹，没有文件。把扩展设置里的“解析深度”改成 1 或更大（默认 2），或者打开子目录后再复制链接。';
+    }
+    return '在解析深度 ' + depth + ' 层以内没有找到文件，分享里的文件夹可能还更深。把扩展设置里的“解析深度”调大，或者填负数表示不限深度，再试一次。';
   }
   return '没有找到可下载文件。若分享需要提取码，请使用 ?pwd=xxxx 的完整链接。';
 }
@@ -248,7 +377,7 @@ manifest = json.loads(read('manifest.json'))
 manifest['description'] = '解析迅雷云盘分享链接。从链接指向的目录往下解析，默认两层，可调整深度。'
 manifest['author'] = 'longzho'
 manifest['name'] = 'xunlei-pan-share-dir'
-manifest['version'] = '0.8.8'
+manifest['version'] = '0.8.9'
 manifest['homepage'] = 'https://github.com/longzho/gopeed-extension-xunlei-share-dir'
 manifest['repository'] = {
     'url': 'https://github.com/longzho/gopeed-extension-xunlei-share-dir',
