@@ -723,6 +723,46 @@ function normalizePath(path) {
   return String(path || '').replace(/^\/+|\/+$/g, '');
 }
 
+function noFileMessage(state) {
+  var roots = state.rootItems || [];
+  var depth = parseInt(setting('folder_depth', '2'), 10);
+  if (!isNaN(depth) && depth === 0 && roots.length === 1 && isFolder(roots[0])) {
+    return '分享根目录下只有一个文件夹「' + getItemName(roots[0]) + '」，文件在它里面。把扩展设置里的“解析深度”改成 1 或更大再试一次。';
+  }
+  return '没有找到可下载文件。若分享需要提取码，请使用 ?pwd=xxxx 的完整链接。';
+}
+
+function normalizeResourceRoot(state) {
+  var roots = state.rootItems || [];
+  var files = state.files || [];
+  // 只处理「分享根目录里就一个文件夹」这种最常见的形态。
+  // 根目录里还有别的文件和文件夹，说明这一层是真实结构，不能合并。
+  if (roots.length !== 1 || !isFolder(roots[0]) || !files.length) {
+    return;
+  }
+  var rootName = String(getItemName(roots[0]) || '').replace(/^\/+|\/+$/g, '');
+  if (!rootName) {
+    return;
+  }
+  var prefix = rootName + '/';
+  for (var i = 0; i < files.length; i += 1) {
+    var current = String(files[i].path || '');
+    if (current !== '' && current !== rootName && current.indexOf(prefix) !== 0) {
+      return;
+    }
+  }
+  for (var j = 0; j < files.length; j += 1) {
+    var path = String(files[j].path || '');
+    if (path === rootName) {
+      files[j].path = '';
+    } else if (path.indexOf(prefix) === 0) {
+      files[j].path = path.slice(prefix.length);
+    }
+  }
+  // Gopeed 会拿 res.name 当根目录再拼 path，名字沿用这个文件夹就不会叠成两层。
+  state.title = rootName;
+}
+
 function parseSharePath(value) {
   var decoded = String(value || '');
   try {
@@ -1033,8 +1073,8 @@ async function resolveFiles(share, token, deviceId, userAgent, auth) {
     return items;
   }
 
-  var depthSetting = parseInt(setting('folder_depth', '0'), 10);
-  var depthLimit = isNaN(depthSetting) ? 0 : (depthSetting < 0 ? Infinity : depthSetting);
+  var depthSetting = parseInt(setting('folder_depth', '2'), 10);
+  var depthLimit = isNaN(depthSetting) ? 2 : (depthSetting < 0 ? Infinity : depthSetting);
   var explicitRoot = false;
 
   async function walk(parentId, path, level) {
@@ -1131,9 +1171,11 @@ async function resolveFiles(share, token, deviceId, userAgent, auth) {
       size: entry.info.size || getItemSize(entry.item),
       req: {
         url: entry.info.url,
-        headers: {
-          'User-Agent': userAgent,
-          Referer: 'https://pan.xunlei.com/'
+        extra: {
+          header: {
+            'User-Agent': userAgent,
+            Referer: 'https://pan.xunlei.com/'
+          }
         }
       }
     });
@@ -1191,7 +1233,7 @@ async function resolve(ctx) {
   }
 
   if (!state.files.length) {
-    throw new Error('没有找到可下载文件。若分享需要提取码，请使用 ?pwd=xxxx 的完整链接。');
+    throw new Error(noFileMessage(state));
   }
   if (isSettingEnabled('autoCleanup') && state.cleanupIds.length) {
     var cleanupValue = state.cleanupIds.join(',');
@@ -1209,6 +1251,8 @@ async function resolve(ctx) {
     // before task start cannot leave the temporary restore behind.
     await cleanupIdsNow(state.cleanupIds);
   }
+  normalizeResourceRoot(state);
+
   ctx.res = {
     name: state.title || share.shareId,
     range: true,

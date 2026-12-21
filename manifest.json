@@ -2,9 +2,9 @@
   "name": "xunlei-pan-share-dir",
   "author": "longzho",
   "title": "迅雷云盘下载",
-  "description": "解析迅雷云盘分享链接。默认只读取链接指向的那个目录，可调整解析深度。",
+  "description": "解析迅雷云盘分享链接。从链接指向的目录往下解析，默认两层，可调整深度。",
   "icon": "icon.png",
-  "version": "0.8.5",
+  "version": "0.8.8",
   "homepage": "https://github.com/longzho/gopeed-extension-xunlei-share-dir",
   "repository": {
     "url": "https://github.com/longzho/gopeed-extension-xunlei-share-dir",
@@ -57,9 +57,9 @@
     {
       "name": "folder_depth",
       "title": "解析深度",
-      "description": "从链接指向的目录开始，往下再解析几层。0 = 只解析当前目录；负数 = 不限深度，文件多时容易超时。",
+      "description": "从链接指向的目录开始，往下再解析几层。2 = 往下两层（默认）；0 = 只列当前目录；负数 = 不限深度，文件多时容易超时。",
       "type": "number",
-      "value": "0"
+      "value": "2"
     },
     {
       "name": "autoCleanup",
